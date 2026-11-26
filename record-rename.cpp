@@ -20,6 +20,7 @@
 
 static bool rename_record_enabled = true;
 static bool rename_replay_enabled = true;
+static bool rename_screenshot_enabled = true;
 static bool user_confirm = true;
 static bool auto_remux = false;
 static std::map<obs_output_t *, std::vector<std::string>> output_files;
@@ -59,6 +60,11 @@ std::string hook_format(std::string format)
 	dstr_replace(&f, "%EXECUTABLE", hook_executable.c_str());
 	dstr_replace(&f, "%COLLECTION", scene_collection_name.c_str());
 	dstr_replace(&f, "%SCENE", scene_name.c_str());
+	//if (dstr_find(&f, "%COUNTER") >= 0) {
+
+		//std::string counter_str = std::to_string(output_files.size() + 1);
+		//dstr_replace(&f, "%COUNTER", counter_str.c_str());
+	//}
 	std::string hf = f.array;
 	dstr_free(&f);
 	return hf;
@@ -286,15 +292,17 @@ void ask_rename_files_UI(void *param)
 	output_files.erase(output);
 }
 
-void ask_rename_file(std::string path)
+void ask_rename_file(std::string path, bool remux = true)
 {
 	if (os_get_path_extension(path.c_str()) == nullptr) {
 		return;
 	}
-	bool autoRemux = config_get_bool(obs_frontend_get_profile_config(), "Video", "AutoRemux");
-	if (autoRemux) {
-		blog(LOG_INFO, "[Record Rename] AutoRemux is enabled, skipping rename.");
-		return;
+	if (remux) {
+		bool autoRemux = config_get_bool(obs_frontend_get_profile_config(), "Video", "AutoRemux");
+		if (autoRemux) {
+			blog(LOG_INFO, "[Record Rename] AutoRemux is enabled, skipping rename.");
+			return;
+		}
 	}
 	if (!os_file_exists(path.c_str())) {
 		blog(LOG_ERROR, "[Record Rename] File not found: %s", path.c_str());
@@ -432,6 +440,7 @@ void frontend_event(obs_frontend_event event, void *param)
 			config_set_default_bool(config, "RecordRename", "UserConfirm", true);
 			rename_record_enabled = config_get_bool(config, "RecordRename", "RenameRecord");
 			rename_replay_enabled = config_get_bool(config, "RecordRename", "RenameReplay");
+			rename_screenshot_enabled = config_get_bool(config, "RecordRename", "RenameScreenshot");
 			user_confirm = config_get_bool(config, "RecordRename", "UserConfirm");
 			auto_remux = config_get_bool(config, "RecordRename", "AutoRemux");
 			const char *ff = config_get_string(config, "RecordRename", "FilenameFormat");
@@ -462,6 +471,14 @@ void frontend_event(obs_frontend_event event, void *param)
 		}
 		break;
 	}
+	case OBS_FRONTEND_EVENT_SCREENSHOT_TAKEN: {
+		if (rename_screenshot_enabled) {
+			auto path = obs_frontend_get_last_screenshot();
+			ask_rename_file(path, false);
+			bfree(path);
+		}
+		break;
+	}
 	default:
 		break;
 	}
@@ -473,13 +490,14 @@ void save_config()
 	if (config) {
 		config_set_bool(config, "RecordRename", "RenameRecord", rename_record_enabled);
 		config_set_bool(config, "RecordRename", "RenameReplay", rename_replay_enabled);
+		config_set_bool(config, "RecordRename", "RenameScreenshot", rename_screenshot_enabled);
 		config_set_bool(config, "RecordRename", "UserConfirm", user_confirm);
 		config_set_string(config, "RecordRename", "FilenameFormat", filename_format.c_str());
 		config_set_bool(config, "RecordRename", "AutoRemux", auto_remux);
 	}
 	config_save(config);
-	blog(LOG_INFO, "[Record Rename] Config saved: %s %s %s %s", rename_record_enabled ? "true" : "false",
-	     rename_replay_enabled ? "true" : "false", user_confirm ? "true" : "false", auto_remux ? "true" : "false");
+	blog(LOG_INFO, "[Record Rename] Config saved: %s %s %s %s %s", rename_record_enabled ? "true" : "false",
+	     rename_replay_enabled ? "true" : "false", user_confirm ? "true" : "false", auto_remux ? "true" : "false", rename_screenshot_enabled ? "true" : "false");
 }
 
 void hooked(void *data, calldata_t *calldata)
@@ -529,6 +547,11 @@ bool obs_module_load()
 		save_config();
 	});
 	replayAction->setCheckable(true);
+	auto screenshotAction = menu->addAction(QString::fromUtf8(obs_module_text("Screenshot")), [] {
+		rename_screenshot_enabled = !rename_screenshot_enabled;
+		save_config();
+	});
+	screenshotAction->setCheckable(true);
 	menu->addSeparator();
 	auto confirmAction = menu->addAction(QString::fromUtf8(obs_module_text("UserConfirm")), [] {
 		user_confirm = !user_confirm;
@@ -558,9 +581,10 @@ bool obs_module_load()
 			[] { QDesktopServices::openUrl(QUrl("https://obsproject.com/forum/resources/record-rename.2134/")); });
 	menu->addAction(QString::fromUtf8("By Exeldro"), [] { QDesktopServices::openUrl(QUrl("https://exeldro.com")); });
 	action->setMenu(menu);
-	QObject::connect(menu, &QMenu::aboutToShow, [recordAction, replayAction, remuxAction, confirmAction] {
+	QObject::connect(menu, &QMenu::aboutToShow, [recordAction, replayAction, screenshotAction, remuxAction, confirmAction] {
 		recordAction->setChecked(rename_record_enabled);
 		replayAction->setChecked(rename_replay_enabled);
+		screenshotAction->setChecked(rename_screenshot_enabled);
 		confirmAction->setChecked(user_confirm);
 		remuxAction->setChecked(auto_remux);
 	});
@@ -650,6 +674,8 @@ FilenameFormatDialog::FilenameFormatDialog(QWidget *parent) : QDialog(parent)
 		QString::fromUtf8(obs_frontend_get_locale_string("FilenameFormatting.completer")).split(QRegularExpression("\n"));
 	specList.append("%TITLE");
 	specList.append("%EXECUTABLE");
+	specList.append("%COLLECTION");
+	specList.append("%SCENE");
 	QCompleter *specCompleter = new QCompleter(specList);
 	specCompleter->setCaseSensitivity(Qt::CaseSensitive);
 	specCompleter->setFilterMode(Qt::MatchContains);
